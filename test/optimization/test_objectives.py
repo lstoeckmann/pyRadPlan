@@ -7,6 +7,8 @@ from pyRadPlan.optimization.objectives import (
     SquaredOverdosing,
     SquaredUnderdosing,
     EUD,
+    MaximumEUD,
+    MinimumEUD,
     MeanDose,
     MinDVH,
     MaxDVH,
@@ -31,6 +33,8 @@ def test_objective_availability():
     assert "Squared Overdosing" in available_objectives
     assert "Squared Underdosing" in available_objectives
     assert "EUD" in available_objectives
+    assert "Min EUD" in available_objectives
+    assert "Max EUD" in available_objectives
     assert "Mean Dose" in available_objectives
     assert "Min DVH" in available_objectives
     assert "Max DVH" in available_objectives
@@ -295,6 +299,71 @@ def test_EUD_compute_gradient():
     eud_obj.f_diff = "linear"
     grad_expected = xp.sign(xp.asarray(eud - 0.0, dtype=xp.float32)) * d_eud
     assert xp.all((eud_obj.compute_gradient(dose) - grad_expected) < 1e-10)
+
+
+def test_one_sided_EUD_objectives():
+    dose = xp.asarray([1.0, 2.0, 3.0], dtype=xp.float32)
+    min_eud = MinimumEUD(eud_min=2.5, k=-0.1)
+    max_eud = MaximumEUD(eud_max=2.0, k=0.1)
+    min_value = (xp.mean(dose ** (1 / min_eud.k))) ** min_eud.k
+    max_value = (xp.mean(dose ** (1 / max_eud.k))) ** max_eud.k
+
+    assert min_eud.name == "Min EUD"
+    assert max_eud.name == "Max EUD"
+    assert float(min_eud.compute_objective(dose)) == pytest.approx(float((2.5 - min_value) ** 2))
+    assert float(max_eud.compute_objective(dose)) == pytest.approx(float((max_value - 2.0) ** 2))
+    assert float(MinimumEUD(eud_min=0.1).compute_objective(dose)) == 0.0
+    assert float(MaximumEUD(eud_max=10.0).compute_objective(dose)) == 0.0
+
+
+@pytest.mark.parametrize("objective", [MinimumEUD, MaximumEUD])
+def test_one_sided_EUD_rejects_zero_exponent(objective):
+    with pytest.raises(ValueError, match="EUD exponent k cannot be zero"):
+        objective(**{"eud_min" if objective is MinimumEUD else "eud_max": 1.0}, k=0.0)
+
+
+@pytest.mark.parametrize(
+    "objective",
+    [
+        MinimumEUD(eud_min=60.0, k=-0.1),
+        MaximumEUD(eud_max=1.0, k=0.1),
+    ],
+)
+def test_one_sided_EUD_gradient_matches_finite_differences(objective):
+    dose = np.random.default_rng(0).uniform(20.0, 60.0, 50)
+    step = 1e-5
+    finite_differences = np.array(
+        [
+            (
+                objective.compute_objective(dose + step * unit)
+                - objective.compute_objective(dose - step * unit)
+            )
+            / (2.0 * step)
+            for unit in np.eye(dose.size)
+        ]
+    )
+    np.testing.assert_allclose(
+        objective.compute_gradient(dose), finite_differences, rtol=1e-5, atol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "objective",
+    [MinimumEUD(eud_min=70.0, k=-0.05), MaximumEUD(eud_max=1.0, k=0.05)],
+)
+def test_one_sided_EUD_float32_is_finite_and_matches_float64(objective):
+    dose = np.random.default_rng(1).uniform(20.0, 60.0, 1000)
+    value_64 = float(objective.compute_objective(dose))
+    value_32 = objective.compute_objective(dose.astype(np.float32))
+    gradient_32 = objective.compute_gradient(dose.astype(np.float32))
+    assert np.isfinite(value_32)
+    assert np.all(np.isfinite(gradient_32))
+    assert float(value_32) == pytest.approx(value_64, rel=1e-3)
+
+
+def test_get_one_sided_EUD_objectives():
+    assert isinstance(get_objective({"name": "Min EUD", "eud_min": 1.0}), MinimumEUD)
+    assert isinstance(get_objective({"name": "Max EUD", "eud_max": 1.0}), MaximumEUD)
 
 
 def test_MeanDose_constructor():

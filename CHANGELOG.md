@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One-sided generalized EUD objectives `MinimumEUD` (`"Min EUD"`) and `MaximumEUD` (`"Max EUD"`), squared penalties of an EUD below or above a reference, using the `EUD` exponent convention `k = 1/a`. They evaluate the EUD normalized to the minimum or maximum value, so float32 powers do not overflow. They have no matRad equivalent
 - Probability of Lesion Origin (POLO) biological risk model: `POLO` and `LinearPOLO` quantities, `NTCPPOLO`, `HellingerPOLO`, `LogSumExpConvPOLO`, and `HellingerConvPOLO` objectives, and TG119 example script (`pencilbeam_proton_polo.py`)
 - POLO quantities take a `dose_threshold` (default 2.0 Gy): below it the model is treated as undefined, matching the dose domain the model was fitted on (Bahn et al. 2020). `POLO` returns 0 there, `LinearPOLO` returns `-inf`
 - POLO quantities evaluate the model on the course dose, `num_of_fractions` times the per-fraction dose of the dij, since the model was fitted on course dose. `num_of_fractions` is a required argument; during optimization `PlanningProblem` supplies it from the plan through the quantity resolver's context, independently of `Plan.dose_convention`
