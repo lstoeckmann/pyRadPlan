@@ -7,7 +7,8 @@ import SimpleITK as sitk
 from pyRadPlan.ct import create_ct
 from pyRadPlan.cst import StructureSet, create_voi
 from pyRadPlan.dij import Dij
-from pyRadPlan.quantities import POLO, LinearPOLO, QuantityResolver
+from pyRadPlan.optimization.objectives import HellingerConvPOLO, LogSumExpConvPOLO
+from pyRadPlan.quantities import POLO, LinearPOLO, QuantityResolver, total_ntcp
 
 
 @pytest.fixture
@@ -111,6 +112,14 @@ def test_polo_quantity_missing_risk_voi_raises(sample_dij_dense, risk_cst):
         POLO(sample_dij_dense, num_of_fractions=1, cst=cst, risk_voi_name="Absent")
 
 
+def test_polo_rejects_4d_masks(sample_dij_dense):
+    # One risk mask serves all CT phases; a 4D mask cannot be resampled onto the 3D dose grid.
+    phase = sitk.Image(10, 10, 10, sitk.sitkUInt8)
+    phase.SetSpacing((1.5, 1.5, 1.5))
+    with pytest.raises(ValueError, match="4D structure sets"):
+        POLO(sample_dij_dense, num_of_fractions=1, binary_risk_mask=sitk.JoinSeries([phase] * 2))
+
+
 def test_polo_dose_threshold_zeroes_below_domain(sample_dij_dense):
     # Bahn et al. fitted on voxels receiving at least 2 Gy; below that POLO is undefined.
     fluence = xp.ones(10, dtype=xp.float32)  # dij is all ones -> dose 10 Gy everywhere
@@ -145,6 +154,35 @@ def test_linear_polo_marks_below_threshold_as_neg_inf(sample_dij_dense):
         .flat[0]
     )
     assert np.all(np.isfinite(eta_in_domain))
+
+
+@pytest.mark.parametrize("objective_cls", [LogSumExpConvPOLO, HellingerConvPOLO])
+def test_eta_objectives_are_continuous_across_2_gy(sample_dij_dense, objective_cls):
+    # The objectives on eta drop the 2 Gy filter of Ortkamp et al. by default, because with it
+    # a voxel jumps from "excluded" to eta of about -26 when its dose crosses the threshold.
+    objective = objective_cls()
+
+    def value(dose):
+        quantity = LinearPOLO(
+            sample_dij_dense,
+            num_of_fractions=1,
+            risk_voi_name=None,
+            dose_threshold=objective.dose_threshold,
+        )
+        # dij is all ones over 10 bixels: a uniform fluence w gives 10 * w Gy everywhere.
+        fluence = xp.full((10,), dose / 10.0, dtype=xp.float32)
+        return float(objective.compute_objective(np.asarray(quantity.compute(fluence).flat[0])))
+
+    # eta rises by 0.19 + 0.018 per Gy in each of the 125 voxels, so 2 mGy move the
+    # log-sum-exp by 4e-4 and the sum by 0.05.
+    assert abs(value(2.001) - value(1.999)) < 0.1
+
+
+def test_total_ntcp_keeps_its_precision_in_float32():
+    # 1 - exp(sum(log1p(-p))) cancels in float32: for an NTCP of 1e-6 it was 1.3 % off.
+    p = np.full(1000, 1e-9, dtype=np.float32)
+    exact = -np.expm1(np.sum(np.log1p(-p.astype(np.float64))))
+    assert np.isclose(float(total_ntcp(p)), exact, rtol=1e-5)
 
 
 def test_polo_derivative_without_forward_compute(sample_dij_dense):

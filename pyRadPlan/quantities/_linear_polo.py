@@ -17,7 +17,10 @@ class LinearPOLO(POLOBase):
 
     Voxels below :attr:`dose_threshold` fall outside the dose domain the model was fitted on
     and are returned as ``-inf``, which maps to a probability of zero. Objectives on eta are
-    expected to filter these out (see :class:`HellingerConvPOLO`).
+    expected to filter these out (see
+    :class:`~pyRadPlan.optimization.objectives.HellingerConvPOLO`). They request
+    ``dose_threshold=0.0`` by default, which makes eta affine in the fluence on every voxel;
+    with a threshold it jumps from ``-inf`` to about -26 there.
 
     For coefficients and references, see :class:`~pyRadPlan.quantities.POLOBase`.
     """
@@ -40,7 +43,7 @@ class LinearPOLO(POLOBase):
         # d(eta)/d(dose) and d(eta)/d(let_dose) are the model coefficients, so the incoming
         # gradient only needs masking to the dose domain before back-propagation.
         d_quantity = self.array_backend.where(
-            self._in_dose_domain(self._dose(self._w_grad_cache, scenario_index)),
+            self._in_dose_domain(self._dose(self._grad_fluence, scenario_index)),
             d_quantity,
             self.array_backend.zeros_like(d_quantity),
         )

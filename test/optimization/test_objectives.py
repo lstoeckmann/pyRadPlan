@@ -93,6 +93,58 @@ def test_get_objective_matrad_dict_not_mutated():
     assert desc["parameters"] == [30.0]  # caller's input untouched
 
 
+def test_get_objective_matrad_eud_without_f_diff():
+    """The matRad EUD stores only ``EUD^{ref}`` and ``k``; ``f_diff`` keeps its default."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_EUD", "parameters": [0, 5], "penalty": 100}
+    )
+    assert isinstance(obj, EUD)
+    assert obj.eud_ref == 0.0
+    assert obj.k == 5.0
+    assert obj.f_diff == "quadratic"
+    assert obj.priority == 100.0
+
+
+@pytest.mark.parametrize(
+    "f_diff, expected",
+    [(1, "linear"), (2.0, "quadratic"), (np.uint8(2), "quadratic"), ("Linear", "linear")],
+)
+def test_get_objective_matrad_choice_parameter(f_diff, expected):
+    """Choice parameters are stored by matRad as one-based indices into their options."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_MeanDose", "parameters": [0, f_diff], "penalty": 1}
+    )
+    assert obj.f_diff == expected
+
+
+@pytest.mark.parametrize(
+    "params, d_ref, f_diff",
+    [
+        ([-5.0, 1], 0.0, "linear"),
+        ([2.0, 3], 2.0, "quadratic"),
+        ([2.0, 1.5], 2.0, "quadratic"),
+        ([2.0, "cubic"], 2.0, "quadratic"),
+        (["abc", 1], 0.0, "linear"),
+    ],
+)
+def test_get_objective_matrad_invalid_parameter_uses_default(params, d_ref, f_diff, caplog):
+    """An invalid matRad parameter value falls back to the field default with a warning."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_MeanDose", "parameters": params, "penalty": 1}
+    )
+    assert (obj.d_ref, obj.f_diff) == (d_ref, f_diff)
+    assert "invalid value" in caplog.text
+
+
+@pytest.mark.parametrize("f_diff, index", [("linear", 1), ("quadratic", 2)])
+def test_to_matrad_choice_parameter_roundtrip(f_diff, index):
+    """Choice parameters export as matRad indices and import back unchanged."""
+    obj = MeanDose(d_ref=1.0, f_diff=f_diff)
+    exported = obj.to_matrad()
+    assert exported["parameters"] == [1.0, index]
+    assert get_objective(exported).f_diff == f_diff
+
+
 def test_get_objective_numpy_struct_scalar():
     """A scipy-loaded numpy structured scalar validates like a dict."""
     desc = np.array(
@@ -456,6 +508,69 @@ def test_MaxDVH_compute_gradient():
     assert xp.all(max_dvh.compute_gradient(dose_2) == grad_expected2)
 
 
+@pytest.mark.skipif(not xp_utils.cupy_available(), reason="CuPy / CUDA is not available.")
+@pytest.mark.parametrize(
+    "objective",
+    [
+        SquaredDeviation(d_ref=1.0),
+        SquaredOverdosing(d_max=0.5),
+        SquaredUnderdosing(d_min=1.5),
+        MeanDose(),
+        EUD(),
+        MinDVH(),
+        MaxDVH(),
+        DoseUniformity(),
+    ],
+    ids=lambda obj: obj.name,
+)
+def test_objectives_keep_float32_on_cupy(objective):
+    """cupy promotes ``float32 / <large int>`` to float64 (NumPy does not); normalize by floats."""
+    import cupy as cp
+
+    values = cp.linspace(0.0, 2.0, 200_000, dtype=cp.float32)
+    assert objective.compute_objective(values).dtype == cp.float32
+    assert objective.compute_gradient(values).dtype == cp.float32
+
+
+@pytest.mark.skipif(not xp_utils.cupy_available(), reason="CuPy / CUDA is not available.")
+def test_variance_keeps_float32_on_cupy():
+    import cupy as cp
+
+    from pyRadPlan.optimization.objectives import Variance
+
+    values = cp.stack([cp.linspace(0.0, 2.0, 200_000, dtype=cp.float32) * s for s in (1, 2, 3)])
+    assert Variance().compute_objective(values).dtype == cp.float32
+    assert Variance().compute_gradient(values).dtype == cp.float32
+
+
+@pytest.mark.parametrize("dtype", [xp.float32, xp.float64])
+def test_SquaredOverdosing_value_gradient_and_dtype(dtype):
+    dose = xp.asarray([10.0, 30.0, 35.0, 50.0], dtype=dtype)
+    obj = SquaredOverdosing(d_max=30.0)
+
+    value = obj.compute_objective(dose)
+    gradient = obj.compute_gradient(dose)
+
+    assert value.dtype == dtype
+    assert gradient.dtype == dtype
+    assert float(value) == pytest.approx((25.0 + 400.0) / 4)
+    np.testing.assert_allclose(np.asarray(gradient), [0.0, 0.0, 2.5, 10.0])
+
+
+@pytest.mark.parametrize("dtype", [xp.float32, xp.float64])
+def test_SquaredUnderdosing_value_gradient_and_dtype(dtype):
+    dose = xp.asarray([10.0, 55.0, 60.0, 80.0], dtype=dtype)
+    obj = SquaredUnderdosing(d_min=60.0)
+
+    value = obj.compute_objective(dose)
+    gradient = obj.compute_gradient(dose)
+
+    assert value.dtype == dtype
+    assert gradient.dtype == dtype
+    assert float(value) == pytest.approx((2500.0 + 25.0) / 4)
+    np.testing.assert_allclose(np.asarray(gradient), [-25.0, -2.5, 0.0, 0.0])
+
+
 def test_polo_objectives():
     vals = np.array([0.1, 0.2, 0.05], dtype=np.float64)
 
@@ -479,10 +594,49 @@ def test_polo_objectives():
     assert np.isscalar(lse_obj.compute_objective(vals))
 
     # HellingerConvPOLO
+    # HellingerConvPOLO: the sum of eta without the model's intercept of -26.3 per voxel
     hconv_obj = HellingerConvPOLO()
     assert hconv_obj.quantity == "linear_polo"
-    assert hconv_obj.compute_objective(vals) == np.sum(vals)
+    assert np.isclose(hconv_obj.compute_objective(vals), np.sum(vals) + 3 * 26.3)
     assert np.all(hconv_obj.compute_gradient(vals) == 1.0)
+    # Voxels outside the dose domain (-inf) add nothing, the intercept included.
+    eta = np.array([-26.3, -25.3, -np.inf], dtype=np.float32)
+    assert np.isclose(hconv_obj.compute_objective(eta), 1.0)
+
+
+def test_polo_objectives_dose_threshold_defaults():
+    # Objectives on the probability keep the 2 Gy filter of Ortkamp et al.; those on the
+    # linear predictor drop it, since it makes them discontinuous in the fluence.
+    for objective_cls, default in [
+        (NTCPPOLO, 2.0),
+        (HellingerPOLO, 2.0),
+        (LogSumExpConvPOLO, 0.0),
+        (HellingerConvPOLO, 0.0),
+    ]:
+        assert objective_cls().dose_threshold == default
+        assert objective_cls(dose_threshold=1.0).dose_threshold == 1.0
+        assert "dose_threshold" in objective_cls.quantity_params
+        assert objective_cls().parameter_names == ["risk_voi_name", "dose_threshold"]
+        assert objective_cls().parameter_types == ["voi_reference", "numeric"]
+        with pytest.raises(ValueError):
+            objective_cls(dose_threshold=-1.0)
+
+    # A course dose threshold of the model, not a reference dose of the objective: the
+    # conversion of total-dose objectives to dose per fraction must leave it alone.
+    assert NTCPPOLO().normalize_to_fraction_num(30).dose_threshold == 2.0
+
+
+def test_logsumexp_convpolo_without_voxels_in_domain():
+    # Only reachable with dose_threshold > 0, where LinearPOLO marks excluded voxels as -inf.
+    lse = LogSumExpConvPOLO(dose_threshold=2.0)
+    vals = np.full(3, -np.inf)
+    assert lse.compute_objective(vals) == 0.0
+    assert np.all(lse.compute_gradient(vals) == 0.0)
+
+    mixed = np.array([-np.inf, -25.0, -26.0])
+    assert np.isclose(lse.compute_objective(mixed), np.log(np.exp(-25.0) + np.exp(-26.0)))
+    grad = lse.compute_gradient(mixed)
+    assert grad[0] == 0.0 and np.isclose(grad.sum(), 1.0)
 
 
 def test_polo_objectives_custom_quantity_preservation():
@@ -500,3 +654,31 @@ def test_polo_objectives_custom_quantity_preservation():
         lse.quantity != Objective.model_fields["quantity"].default
     )  # "linear_polo" != "physical_dose"
     assert lse.quantity == "linear_polo"
+
+
+def test_objectives_created_in_code_are_registered_but_not_selectable():
+    from pyRadPlan.optimization.objectives import Objective, get_objectives_union
+
+    created_in_code = {"Outcome Model", "Outcome LR", "Outcome scikit-learn"}
+    available = get_available_objectives()
+    selectable = get_available_objectives(selectable_only=True)
+    assert Objective.selectable is True
+    assert created_in_code <= set(available)
+    assert set(available) - set(selectable) == created_in_code
+    assert all(not available[name].selectable for name in created_in_code)
+
+    def names(union):
+        return {cls.model_fields["name"].default for cls in union.__args__[0].__args__}
+
+    assert names(get_objectives_union()) == set(available)
+    assert names(get_objectives_union(selectable_only=True)) == set(selectable)
+    llm = names(get_objectives_union(exclude_image_references=True, selectable_only=True))
+    assert llm == set(selectable) - {"Squared Mimicking"}
+
+
+def test_llm_output_schema_leaves_out_objectives_created_in_code():
+    agents = pytest.importorskip("pyRadPlan.ai.agents._cst_agents")
+
+    schema = str(agents._create_output_model(("PTV",)).model_json_schema())
+    assert "Squared Deviation" in schema
+    assert "Outcome" not in schema

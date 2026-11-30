@@ -35,7 +35,8 @@ def total_ntcp(values: Array) -> Array:
     """
     xp = array_api_compat.array_namespace(values)
     vals = xp.clip(values, 0.0, P_MAX)
-    return 1.0 - xp.exp(xp.sum(xp.log1p(-vals)))
+    # expm1 rather than 1 - exp: in float32 the difference cancels for a small NTCP.
+    return -xp.expm1(xp.sum(xp.log1p(-vals)))
 
 
 class POLOBase(FluenceDependentQuantity):
@@ -76,6 +77,8 @@ class POLOBase(FluenceDependentQuantity):
     """
 
     required_dependencies = ("physical_dose", "let_dose")
+    # A probability for the whole course: it does not scale with the number of fractions.
+    fraction_exponent = 0.0
 
     # Logistic regression coefficients of the POLO model, from Bahn et al. ([1], Table 2) and
     # restated as Equation 1 in Ortkamp et al. ([2]).
@@ -117,10 +120,12 @@ class POLOBase(FluenceDependentQuantity):
             Structure set to extract the risk mask from, by name.
         risk_voi_name : str, optional
             VOI name in the CST for the periventricular risk structure, by default
-            ``"Ventricles_4mm"``. Pass ``None`` to evaluate without the risk component.
+            ``"Ventricles_4mm"``. Pass ``None`` to evaluate without the risk component; the
+            POLO objectives always name a structure.
         dose_threshold : float, optional
             Course dose in Gy below which the model is treated as undefined, by default
-            2.0 Gy. Set to 0.0 to disable.
+            2.0 Gy. Set to 0.0 to disable. The objectives on the linear predictor disable
+            it by default (see :class:`~pyRadPlan.optimization.objectives.LogSumExpConvPOLO`).
         mode : str, optional
             Compute mode, ``"direct"`` or ``"indirect"``. Resolved automatically when omitted.
         dependencies : dict, optional
@@ -169,8 +174,9 @@ class POLOBase(FluenceDependentQuantity):
                 raise ValueError(
                     f"POLO risk VOI '{risk_voi_name}' not found in CST and no binary_risk_mask "
                     "provided. The POLO model was originally fitted using a 'Ventricles_4mm' "
-                    "risk mask. If you intentionally want to evaluate POLO without the "
-                    "periventricular risk component, explicitly set `risk_voi_name=None`."
+                    "risk mask; set `risk_voi_name` to the structure that plays this role. "
+                    "Evaluating POLO without the periventricular risk component is possible "
+                    "on the quantity only, constructed with `risk_voi_name=None`."
                 )
             binary_risk_mask = self.array_backend.zeros(
                 (self._dij.dose_grid.num_voxels,), dtype=self._dtype
@@ -180,6 +186,11 @@ class POLOBase(FluenceDependentQuantity):
 
     def _on_dose_grid(self, mask: sitk.Image) -> np.ndarray:
         """Resample a binary mask to the dose grid, as a flat boolean array in dij order."""
+        if mask.GetDimension() != 3:
+            raise ValueError(
+                f"{type(self).__name__} does not support 4D structure sets: it evaluates one "
+                f"mask per structure for all CT phases, but got a {mask.GetDimension()}D mask."
+            )
         resampled = resample_image(
             mask,
             target_grid=self._dij.dose_grid,
@@ -216,7 +227,7 @@ class POLOBase(FluenceDependentQuantity):
                 messages.append(
                     f"{name} on '{region_name}': no voxel of the risk structure "
                     f"'{self.risk_voi_name}' lies in this region, so the periventricular term "
-                    "has no effect. If overlap handling removed it, set apply_overlap=None on "
+                    "has no effect. If overlap handling removed it, set overlap_handling='ignore' on "
                     f"'{region_name}'."
                 )
         return messages
@@ -226,7 +237,7 @@ class POLOBase(FluenceDependentQuantity):
         Course dose for one scenario, in the quantity's namespace and dtype.
 
         *fluence* is passed in rather than read from a cache: the forward pass must evaluate
-        at ``self._w_cache`` and the chain derivative at ``self._w_grad_cache``, and those are
+        at ``self._w_cache`` and the chain derivative at ``self._grad_fluence``, and those are
         not guaranteed to hold the same vector.
         """
         return self.num_of_fractions * self.array_backend.asarray(
