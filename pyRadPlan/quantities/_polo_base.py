@@ -1,6 +1,6 @@
 """Shared base for the POLO family of fluence-dependent quantities."""
 
-from typing import Optional
+from typing import Literal, Optional, get_args
 
 import array_api_compat
 import numpy as np
@@ -15,6 +15,8 @@ from ._base import FluenceDependentQuantity
 # exactly zero; 1e-6 stays representable in float32. Public because the NTCPPOLO objective
 # clips identically when forming the gradient.
 P_MAX = 1.0 - 1e-6
+
+VolumeReference = Literal["bahn_fit", "ct", "none"]
 
 
 def total_ntcp(values: Array) -> Array:
@@ -100,6 +102,7 @@ class POLOBase(FluenceDependentQuantity):
         cst=None,
         risk_voi_name: str = "Ventricles_4mm",
         dose_threshold: float = DEFAULT_DOSE_THRESHOLD,
+        volume_reference: VolumeReference = "bahn_fit",
         mode=None,
         dependencies=None,
         scenarios=None,
@@ -126,6 +129,12 @@ class POLOBase(FluenceDependentQuantity):
             Course dose in Gy below which the model is treated as undefined, by default
             2.0 Gy. Set to 0.0 to disable. The objectives on the linear predictor disable
             it by default (see :class:`~pyRadPlan.optimization.objectives.LogSumExpConvPOLO`).
+        volume_reference : {"bahn_fit", "ct", "none"}, optional
+            Reference voxel of the volume correction ``k = v_dose / v_ref``, by default
+            ``"bahn_fit"``: the 0.6 x 0.6 x 3.0 mm^3 planning CT voxel the model was fitted
+            on ([2], Sec 2.1.2). ``"ct"`` uses the CT grid voxel of *dij*, as matRad's
+            POLO implementation does, which makes the result depend on the CT slice
+            thickness. ``"none"`` sets ``k = 1``.
         mode : str, optional
             Compute mode, ``"direct"`` or ``"indirect"``. Resolved automatically when omitted.
         dependencies : dict, optional
@@ -149,8 +158,30 @@ class POLOBase(FluenceDependentQuantity):
 
         # Volume correction factor k = v_new / v_old ([2], Equation 4). Applied by subclasses
         # that expose a probability; the linear predictor is defined before the correction.
-        res = self._dij.dose_grid.resolution
-        self.k = (res["x"] * res["y"] * res["z"]) / self.FIT_VOXEL_VOLUME
+        self.volume_reference = volume_reference
+        self.k = self._volume_factor(volume_reference)
+
+    def _volume_factor(self, volume_reference: str) -> float:
+        """Volume correction factor ``k = v_dose / v_ref`` for the chosen reference voxel."""
+        if volume_reference not in get_args(VolumeReference):
+            raise ValueError(
+                f"volume_reference must be one of {get_args(VolumeReference)}, "
+                f"got {volume_reference!r}."
+            )
+        if volume_reference == "none":
+            return 1.0
+        if volume_reference == "bahn_fit":
+            v_ref = self.FIT_VOXEL_VOLUME
+        else:
+            if self._dij.ct_grid is None:
+                raise ValueError("volume_reference='ct' needs a dij with a ct_grid.")
+            v_ref = self._voxel_volume(self._dij.ct_grid)
+        return self._voxel_volume(self._dij.dose_grid) / v_ref
+
+    @staticmethod
+    def _voxel_volume(grid) -> float:
+        res = grid.resolution
+        return float(res["x"] * res["y"] * res["z"])
 
     def _resolve_risk_mask(self, binary_risk_mask, cst, risk_voi_name) -> Array:
         """Resolve the binary risk mask from an explicit array, a CST lookup, or the dij."""

@@ -239,3 +239,51 @@ def test_resolver_injects_num_of_fractions(sample_dij_dense):
         quantity_kwargs={"polo": {"risk_voi_name": None}},
     )
     assert resolver.get("polo").num_of_fractions == 7
+
+
+@pytest.mark.parametrize(
+    "volume_reference, expected_k",
+    [("bahn_fit", 27.0 / 1.08), ("ct", 27.0 / 1.5**3), ("none", 1.0)],
+)
+def test_polo_volume_reference(sample_dij_dense, volume_reference, expected_k):
+    polo = POLO(
+        sample_dij_dense,
+        num_of_fractions=1,
+        risk_voi_name=None,
+        volume_reference=volume_reference,
+    )
+    assert np.isclose(polo.k, expected_k)
+
+
+def test_polo_volume_reference_rejects_unknown(sample_dij_dense):
+    with pytest.raises(ValueError, match="volume_reference"):
+        POLO(sample_dij_dense, num_of_fractions=1, risk_voi_name=None, volume_reference="dose")
+
+
+def test_polo_volume_reference_scales_probability(sample_dij_dense):
+    fluence = xp.full((10,), 0.3, dtype=xp.float32)
+    p = {
+        ref: np.asarray(
+            POLO(sample_dij_dense, num_of_fractions=1, risk_voi_name=None, volume_reference=ref)
+            .compute(fluence)
+            .flat[0],
+            dtype=np.float64,
+        )
+        for ref in ("none", "bahn_fit")
+    }
+    assert np.all(p["none"] > 0.0)
+    assert np.allclose(p["bahn_fit"], 1.0 - (1.0 - p["none"]) ** 25.0, rtol=1e-4)
+
+
+def test_objective_forwards_volume_reference(sample_dij_dense):
+    from pyRadPlan.optimization.objectives import NTCPPOLO
+
+    obj = NTCPPOLO(risk_voi_name="Core", volume_reference="ct")
+    params = {p: getattr(obj, p) for p in type(obj).quantity_params}
+    resolver = QuantityResolver(
+        sample_dij_dense,
+        context={"num_of_fractions": 1},
+        quantity_kwargs={"polo": {"risk_voi_name": None}},
+    )
+    assert "volume_reference='ct'" in resolver.key("polo", params)
+    assert resolver.key("polo", {"volume_reference": "bahn_fit"}) == "polo"

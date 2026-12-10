@@ -607,17 +607,22 @@ def test_polo_objectives():
 def test_polo_objectives_dose_threshold_defaults():
     # Objectives on the probability keep the 2 Gy filter of Ortkamp et al.; those on the
     # linear predictor drop it, since it makes them discontinuous in the fluence.
-    for objective_cls, default in [
-        (NTCPPOLO, 2.0),
-        (HellingerPOLO, 2.0),
-        (LogSumExpConvPOLO, 0.0),
-        (HellingerConvPOLO, 0.0),
+    volume_choices = ["bahn_fit", "ct", "none"]
+    for objective_cls, default, extra_names, extra_types in [
+        (NTCPPOLO, 2.0, ["volume_reference"], [volume_choices]),
+        (HellingerPOLO, 2.0, ["volume_reference"], [volume_choices]),
+        (LogSumExpConvPOLO, 0.0, [], []),
+        (HellingerConvPOLO, 0.0, [], []),
     ]:
         assert objective_cls().dose_threshold == default
         assert objective_cls(dose_threshold=1.0).dose_threshold == 1.0
         assert "dose_threshold" in objective_cls.quantity_params
-        assert objective_cls().parameter_names == ["risk_voi_name", "dose_threshold"]
-        assert objective_cls().parameter_types == ["voi_reference", "numeric"]
+        assert objective_cls().parameter_names == [
+            "risk_voi_name",
+            "dose_threshold",
+            *extra_names,
+        ]
+        assert objective_cls().parameter_types == ["voi_reference", "numeric", *extra_types]
         with pytest.raises(ValueError):
             objective_cls(dose_threshold=-1.0)
 
