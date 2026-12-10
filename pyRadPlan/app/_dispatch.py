@@ -230,6 +230,12 @@ def _recalc(session: Session, physical_only: bool = False) -> dict:
     return session.state()
 
 
+@method("workflow.sequence")
+def _sequence(session: Session) -> dict:
+    session.sequence()
+    return session.state()
+
+
 @method("workflow.run_all")
 def _run_all(
     session: Session,
@@ -376,6 +382,11 @@ def _view_beams(session: Session, draft: Optional[dict] = None) -> dict:
     return beam_geometry(ws.pln, ws.stf, ws.cst, draft)
 
 
+@method("view.sequence")
+def _view_sequence(session: Session) -> dict:
+    return session.sequence_view()
+
+
 @method("analysis.qi")
 def _analysis_qi(
     session: Session,
@@ -390,6 +401,33 @@ def _analysis_qi(
 @method("analysis.compare_units")
 def _analysis_compare_units(session: Session, a: str, b: str) -> dict:
     return _analysis.compare_quantity_units(session, a, b)
+
+
+@method("analysis.gamma")
+def _analysis_gamma(  # noqa: PLR0913
+    session: Session,
+    reference: str,
+    evaluated: str,
+    dta: Optional[float] = None,
+    dose_diff: Optional[float] = None,
+    threshold: Optional[float] = None,
+    local: bool = False,
+    normalization_dose: Optional[float] = None,
+    interp_fraction: Optional[int] = None,
+    names: Optional[list] = None,
+) -> dict:
+    return _analysis.gamma_analysis(
+        session,
+        reference,
+        evaluated,
+        dta,
+        dose_diff,
+        threshold,
+        local,
+        normalization_dose,
+        interp_fraction,
+        names,
+    )
 
 
 _default_manager = SessionManager()
