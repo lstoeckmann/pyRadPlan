@@ -45,8 +45,24 @@ class HellingerPOLO(Objective):
         ),
         ParameterMetadata(kind="numeric"),
     ]
+    volume_reference: Annotated[
+        Literal["bahn_fit", "ct", "none"],
+        Field(
+            default="bahn_fit",
+            description=(
+                "Reference voxel of the volume correction k = v_dose / v_ref: the planning CT "
+                "voxel of the fit (Bahn et al.), the CT grid voxel of the dij (as matRad), or "
+                "none (k = 1)."
+            ),
+        ),
+        ParameterMetadata(kind=["bahn_fit", "ct", "none"]),
+    ]
 
-    quantity_params: ClassVar[tuple[str, ...]] = ("risk_voi_name", "dose_threshold")
+    quantity_params: ClassVar[tuple[str, ...]] = (
+        "risk_voi_name",
+        "dose_threshold",
+        "volume_reference",
+    )
 
     def compute_objective(self, values: Array) -> Array:
         xp = array_api_compat.array_namespace(values)
